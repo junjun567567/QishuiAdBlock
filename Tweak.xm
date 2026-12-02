@@ -3,6 +3,32 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 
+// ============================================================
+// 穿山甲 / Pangle 广告类桩声明
+// 工程不带 SDK 头文件，必须自己声明完整类型，
+// 否则 Logos 只生成 @class 前向声明，ARC 下无法发消息。
+// ============================================================
+@interface BUSplashAdView : UIView
+@end
+
+@interface BUSplashAd : NSObject
+@end
+
+@interface BUNativeExpressRewardedVideoAd : NSObject
+@end
+
+@interface BURewardedVideoAd : NSObject
+@end
+
+@interface BUNativeExpressAdView : UIView
+@end
+
+@interface BUInterstitialAd : NSObject
+@end
+
+@interface BUAdSDKManager : NSObject
+@end
+
 // ==================== 配置区 ====================
 static NSString *const kQSTargetBundleA = @"com.ss.iphone.ugc.Audio";
 static NSString *const kQSTargetBundleB = @"com.ss.iphone.audio";
@@ -39,8 +65,15 @@ static void QSCall2(id target, NSString *selName, id a1, id a2) {
 %hook BUSplashAdView
 
 - (void)showInView:(UIView *)view {
+    id self_ = (id)self;
     if (!QSIsTarget()) { %orig; return; }
-    QSCall([self valueForKey:@"delegate"], @"splashAdDidClose:", self);
+    QSCall([self_ valueForKey:@"delegate"], @"splashAdDidClose:", self_);
+}
+
+- (void)showSplashAdInView:(UIView *)view rootViewController:(UIViewController *)vc {
+    id self_ = (id)self;
+    if (!QSIsTarget()) { %orig; return; }
+    QSCall([self_ valueForKey:@"delegate"], @"splashAdDidClose:", self_);
 }
 
 %end
@@ -48,8 +81,9 @@ static void QSCall2(id target, NSString *selName, id a1, id a2) {
 %hook BUSplashAd
 
 - (void)showAdInWindow:(UIWindow *)window {
+    id self_ = (id)self;
     if (!QSIsTarget()) { %orig; return; }
-    QSCall([self valueForKey:@"delegate"], @"splashAdDidClose:", self);
+    QSCall([self_ valueForKey:@"delegate"], @"splashAdDidClose:", self_);
 }
 
 %end
@@ -59,10 +93,11 @@ static void QSCall2(id target, NSString *selName, id a1, id a2) {
 %hook BUNativeExpressRewardedVideoAd
 
 - (void)showAdFromRootViewController:(UIViewController *)vc {
+    id self_ = (id)self;
     if (!QSIsTarget()) { %orig; return; }
-    id del = [self valueForKey:@"delegate"];
+    id del = [self_ valueForKey:@"delegate"];
     QSCall2(del, @"rewardedVideoAdDidPlayFinish:didFailWithError:", nil, nil);
-    QSCall(del, @"rewardedVideoAdDidClose:", self);
+    QSCall(del, @"rewardedVideoAdDidClose:", self_);
 }
 
 %end
@@ -70,10 +105,11 @@ static void QSCall2(id target, NSString *selName, id a1, id a2) {
 %hook BURewardedVideoAd
 
 - (void)showAdFromRootViewController:(UIViewController *)vc {
+    id self_ = (id)self;
     if (!QSIsTarget()) { %orig; return; }
-    id del = [self valueForKey:@"delegate"];
+    id del = [self_ valueForKey:@"delegate"];
     QSCall2(del, @"rewardedVideoAdDidPlayFinish:didFailWithError:", nil, nil);
-    QSCall(del, @"rewardedVideoAdDidClose:", self);
+    QSCall(del, @"rewardedVideoAdDidClose:", self_);
 }
 
 %end
@@ -84,7 +120,7 @@ static void QSCall2(id target, NSString *selName, id a1, id a2) {
 
 - (void)render {
     if (!QSIsTarget()) { %orig; return; }
-    // 不渲染
+    // 不渲染广告视图
 }
 
 %end
@@ -92,8 +128,9 @@ static void QSCall2(id target, NSString *selName, id a1, id a2) {
 %hook BUInterstitialAd
 
 - (void)showAdFromRootViewController:(UIViewController *)vc {
+    id self_ = (id)self;
     if (!QSIsTarget()) { %orig; return; }
-    QSCall([self valueForKey:@"delegate"], @"interstitialAdDidClose:", self);
+    QSCall([self_ valueForKey:@"delegate"], @"interstitialAdDidClose:", self_);
 }
 
 %end
