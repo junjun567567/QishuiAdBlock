@@ -18,21 +18,31 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # 安装 Theos + SDK（Randomblock1/theos-action，免本地 Xcode）
-      - name: Prepare Theos
-        uses: Randomblock1/theos-action@v1
-        with:
-          theos-dir: theos
-          theos-src: https://github.com/theos/theos
-          theos-sdks: https://github.com/theos/sdks
+      # 手动安装依赖（ldid 签名 + dpkg 打包）
+      - name: Install dependencies
+        run: brew install ldid dpkg xz
+
+      # 手动安装 Theos（不用第三方 action，避开其 sdks 目录 bug）
+      - name: Install Theos
+        run: |
+          git clone --recursive https://github.com/theos/theos.git "$GITHUB_WORKSPACE/theos"
+          echo "THEOS=$GITHUB_WORKSPACE/theos" >> $GITHUB_ENV
+          mkdir -p "$GITHUB_WORKSPACE/theos/sdks"
+
+      # 下载 iOS SDK 到 theos/sdks
+      - name: Download iOS SDK
+        run: |
+          curl -L -o sdks.tar.gz https://github.com/theos/sdks/archive/refs/heads/master.tar.gz
+          tar -xzf sdks.tar.gz
+          cp -R sdks-master/. "$THEOS/sdks/"
+          rm -rf sdks.tar.gz sdks-master
+          echo "SDKs installed:" && ls "$THEOS/sdks" | head
 
       # 用 GNU make（Apple 自带 make 版本过旧）
       - name: Setup GNU Make
         run: echo "$(brew --prefix)/opt/make/libexec/gnubin" >> $GITHUB_PATH
 
       - name: Build deb (rootless)
-        env:
-          THEOS: ${{ github.workspace }}/theos
         run: |
           mkdir -p packages
           make clean || true
