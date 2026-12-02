@@ -1,0 +1,45 @@
+name: Build QishuiAdBlock
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+    paths:
+      - '**.xm'
+      - '**.c'
+      - '**.h'
+      - 'Makefile'
+      - 'control'
+      - '.github/workflows/**'
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 安装 Theos + SDK（Randomblock1/theos-action，免本地 Xcode）
+      - name: Prepare Theos
+        uses: Randomblock1/theos-action@v1
+        with:
+          theos-dir: theos
+          theos-src: https://github.com/theos/theos
+          theos-sdks: https://github.com/theos/sdks
+
+      # 用 GNU make（Apple 自带 make 版本过旧）
+      - name: Setup GNU Make
+        run: echo "$(brew --prefix)/opt/make/libexec/gnubin" >> $GITHUB_PATH
+
+      - name: Build deb (rootless)
+        env:
+          THEOS: ${{ github.workspace }}/theos
+        run: |
+          mkdir -p packages
+          make clean || true
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
+
+      - name: Upload deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QishuiAdBlock-deb
+          path: packages/*.deb
