@@ -1,13 +1,13 @@
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 
 // ==================== 配置区 ====================
-// 汽水音乐 bundle id（两个常见包民，按实际调整）
 static NSString *const kQSTargetBundleA = @"com.ss.iphone.ugc.Audio";
 static NSString *const kQSTargetBundleB = @"com.ss.iphone.audio";
 
-// 是否启用"类名兜底拦截"（拦截含 Ad/Splash 关键词的视图）
+// 类名兜底拦截开关
 static const BOOL kQSClassFallbackEnabled = YES;
 
 static BOOL QSIsTarget(void) {
@@ -16,12 +16,21 @@ static BOOL QSIsTarget(void) {
            [bid isEqualToString:kQSTargetBundleB];
 }
 
-// 安全调用 delegate 方法，避免编译期协议依赖
+// 安全调用 delegate，避免编译期协议依赖
 static void QSCall(id target, NSString *selName, id arg) {
     if (!target) return;
     SEL sel = NSSelectorFromString(selName);
     if ([target respondsToSelector:sel]) {
         ((void (*)(id, SEL, id))objc_msgSend)(target, sel, arg);
+    }
+}
+
+// 安全调用 delegate 双参数
+static void QSCall2(id target, NSString *selName, id a1, id a2) {
+    if (!target) return;
+    SEL sel = NSSelectorFromString(selName);
+    if ([target respondsToSelector:sel]) {
+        ((void (*)(id, SEL, id, id))objc_msgSend)(target, sel, a1, a2);
     }
 }
 
@@ -31,15 +40,16 @@ static void QSCall(id target, NSString *selName, id arg) {
 
 - (void)showInView:(UIView *)view {
     if (!QSIsTarget()) { %orig; return; }
-    // 不展示广告，直接通知代理"已关闭"，让 App 进入主界面
-    id del = [self valueForKey:@"delegate"];
-    QSCall(del, @"splashAdDidClose:", self);
+    QSCall([self valueForKey:@"delegate"], @"splashAdDidClose:", self);
 }
 
-- (void)showSplashAdInView:(UIView *)view rootViewController:(UIViewController *)vc {
+%end
+
+%hook BUSplashAd
+
+- (void)showAdInWindow:(UIWindow *)window {
     if (!QSIsTarget()) { %orig; return; }
-    id del = [self valueForKey:@"delegate"];
-    QSCall(del, @"splashAdDidClose:", self);
+    QSCall([self valueForKey:@"delegate"], @"splashAdDidClose:", self);
 }
 
 %end
@@ -51,8 +61,7 @@ static void QSCall(id target, NSString *selName, id arg) {
 - (void)showAdFromRootViewController:(UIViewController *)vc {
     if (!QSIsTarget()) { %orig; return; }
     id del = [self valueForKey:@"delegate"];
-    // 直接回调"播放完成"，发放奖励
-    QSCall(del, @"rewardedVideoAdDidPlayFinish:didFailWithError:", nil);
+    QSCall2(del, @"rewardedVideoAdDidPlayFinish:didFailWithError:", nil, nil);
     QSCall(del, @"rewardedVideoAdDidClose:", self);
 }
 
@@ -63,7 +72,7 @@ static void QSCall(id target, NSString *selName, id arg) {
 - (void)showAdFromRootViewController:(UIViewController *)vc {
     if (!QSIsTarget()) { %orig; return; }
     id del = [self valueForKey:@"delegate"];
-    QSCall(del, @"rewardedVideoAdDidPlayFinish:didFailWithError:", nil);
+    QSCall2(del, @"rewardedVideoAdDidPlayFinish:didFailWithError:", nil, nil);
     QSCall(del, @"rewardedVideoAdDidClose:", self);
 }
 
@@ -72,31 +81,24 @@ static void QSCall(id target, NSString *selName, id arg) {
 #pragma mark - 信息流 / 插屏广告
 
 %hook BUNativeExpressAdView
+
 - (void)render {
     if (!QSIsTarget()) { %orig; return; }
-    // 不渲染广告视图
+    // 不渲染
 }
+
 %end
 
 %hook BUInterstitialAd
+
 - (void)showAdFromRootViewController:(UIViewController *)vc {
     if (!QSIsTarget()) { %orig; return; }
-    id del = [self valueForKey:@"delegate"];
-    QSCall(del, @"interstitialAdDidClose:", self);
+    QSCall([self valueForKey:@"delegate"], @"interstitialAdDidClose:", self);
 }
+
 %end
 
-#pragma mark - 字节自研广告 SDK（部分版本）
-
-%hook AWAdSplashView
-- (void)show {
-    if (!QSIsTarget()) { %orig; return; }
-    id del = [self valueForKey:@"delegate"];
-    QSCall(del, @"adSplashViewDidClose:", self);
-}
-%end
-
-#pragma mark - 通用兜底：拦截广告视图添加到界面
+#pragma mark - 通用兜底：拦截广告视图添加
 
 %hook UIView
 
@@ -106,9 +108,8 @@ static void QSCall(id target, NSString *selName, id arg) {
         if ([cls containsString:@"Splash"] ||
             [cls containsString:@"Rewarded"] ||
             [cls containsString:@"Interstitial"] ||
-            [cls containsString:@"NativeExpressAd"] ||
-            ([cls containsString:@"Ad"] && [cls containsString:@"View"])) {
-            return; // 广告视图不加入视图树
+            [cls containsString:@"NativeExpressAd"]) {
+            return;
         }
     }
     %orig;
@@ -116,12 +117,11 @@ static void QSCall(id target, NSString *selName, id arg) {
 
 %end
 
-#pragma mark - 启动时机：广告 SDK 初始化阶段禁用个性化广告
+#pragma mark - 屏蔽广告 SDK 日志
 
 %hook BUAdSDKManager
 
 + (void)setLoglevel:(NSInteger)level {
-    // 屏蔽广告 SDK 日志，减少可观测痕迹
     %orig(0);
 }
 

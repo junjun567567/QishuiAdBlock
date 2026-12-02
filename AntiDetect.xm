@@ -7,11 +7,12 @@
 #import <fcntl.h>
 #import <stdarg.h>
 #import <string.h>
+#import <stdlib.h>
 #import "FishHook.h"
 
 // ============================================================
 // 反检测模块 —— 规避汽水/字节风控对越狱注入环境的识别
-// 思路：detect-by-API 场景全部收敛到"伪装成正常未越狱设备"
+// 所有 hook 仅在目标 App 进程内生效
 // ============================================================
 
 static BOOL QSIsTarget(void) {
@@ -20,159 +21,145 @@ static BOOL QSIsTarget(void) {
                                           [bid rangeOfString:@"audio"].location != NSNotFound);
 }
 
-#pragma mark - 1. 隐藏越狱文件痕迹
-
-static BOOL QSPathExists(NSString *p) {
-    return [[NSFileManager defaultManager] fileExistsAtPath:p];
+static BOOL QSPathIsSuspicious(NSString *path) {
+    if (!path) return NO;
+    return [path hasPrefix:@"/Applications/Cydia.app"] ||
+           [path hasPrefix:@"/Library/MobileSubstrate"] ||
+           [path hasPrefix:@"/private/var/lib/apt"] ||
+           [path hasPrefix:@"/private/var/lib/cydia"] ||
+           [path hasPrefix:@"/bin/bash"] ||
+           [path hasPrefix:@"/usr/sbin/sshd"] ||
+           [path hasPrefix:@"/etc/apt"] ||
+           [path hasPrefix:@"/.jbroot"] ||
+           [path hasPrefix:@"/var/jb"] ||
+           [path hasPrefix:@"/usr/lib/libsubstrate"];
 }
+
+#pragma mark - 1. 隐藏越狱文件痕迹
 
 %hook NSFileManager
 
 - (BOOL)fileExistsAtPath:(NSString *)path {
-    if (QSIsTarget() && path) {
-        if ([path hasPrefix:@"/Applications/Cydia.app"] ||
-            [path hasPrefix:@"/Library/MobileSubstrate"] ||
-            [path hasPrefix:@"/private/var/lib/apt"] ||
-            [path hasPrefix:@"/private/var/lib/cydia"] ||
-            [path hasPrefix:@"/bin/bash"] ||
-            [path hasPrefix:@"/usr/sbin/sshd"] ||
-            [path hasPrefix:@"/etc/apt"] ||
-            [path hasPrefix:@"/.jbroot"] ||
-            [path hasPrefix:@"/var/jb"]) {
-            return NO;
-        }
-    }
+    if (QSIsTarget() && QSPathIsSuspicious(path)) return NO;
     return %orig;
 }
 
 - (BOOL)fileExistsAtPath:(NSString *)path isDirectory:(BOOL *)isDirectory {
-    if (QSIsTarget() && path) {
-        if ([path hasPrefix:@"/Applications/Cydia.app"] ||
-            [path hasPrefix:@"/Library/MobileSubstrate"] ||
-            [path hasPrefix:@"/private/var/lib/apt"] ||
-            [path hasPrefix:@"/private/var/lib/cydia"] ||
-            [path hasPrefix:@"/bin/bash"] ||
-            [path hasPrefix:@"/usr/sbin/sshd"] ||
-            [path hasPrefix:@"/etc/apt"] ||
-            [path hasPrefix:@"/.jbroot"] ||
-            [path hasPrefix:@"/var/jb"]) {
-            return NO;
-        }
+    if (QSIsTarget() && QSPathIsSuspicious(path)) {
+        if (isDirectory) *isDirectory = NO;
+        return NO;
     }
+    return %orig;
+}
+
+- (NSArray *)subpathsOfDirectoryAtPath:(NSString *)path error:(NSError **)error {
+    if (QSIsTarget() && [path hasPrefix:@"/Library/MobileSubstrate"]) return @[];
+    return %orig;
+}
+
+- (NSArray *)contentsOfDirectoryAtPath:(NSString *)path error:(NSError **)error {
+    if (QSIsTarget() && ([path hasPrefix:@"/Library/MobileSubstrate"] ||
+                         [path hasPrefix:@"/var/jb/Library/MobileSubstrate"])) return @[];
     return %orig;
 }
 
 %end
 
-#pragma mark - 2. 拦截动态库枚举（检测注入的 dylib）
+#pragma mark - 2. fishhook 重绑定的 C 函数
 
-%hook NSFileManager
-
-- (NSArray *)subpathsOfDirectoryAtPath:(NSString *)path error:(NSError **)error {
-    NSArray *r = %orig;
-    if (QSIsTarget() && [path hasPrefix:@"/Library/MobileSubstrate"]) {
-        return @[];
-    }
-    return r;
-}
-
-- (NSArray *)contentsOfDirectoryAtPath:(NSString *)path error:(NSError **)error {
-    NSArray *r = %orig;
-    if (QSIsTarget() && ([path hasPrefix:@"/Library/MobileSubstrate"] ||
-                         [path hasPrefix:@"/var/jb/Library/MobileSubstrate"])) {
-        return @[];
-    }
-    return r;
-}
-
-%end
-
-// _dyld_get_image_name 通过 fishhook 替换（见 FishHook.c）
-static const char *(*QS_orig_dyld_get_image_name)(uint32_t index) = NULL;
+// _dyld_get_image_name：隐藏注入库
+static const char *(*QS_orig_dyld_get_image_name)(uint32_t) = NULL;
 static const char *QS_hooked_dyld_get_image_name(uint32_t index) {
-    const char *name = QS_orig_dyld_get_image_name(index);
+    const char *name = QS_orig_dyld_get_image_name ? QS_orig_dyld_get_image_name(index) : NULL;
     if (name && QSIsTarget()) {
         if (strstr(name, "MobileSubstrate") || strstr(name, ".jbroot") ||
             strstr(name, "TweakInject") || strstr(name, "CydiaSubstrate") ||
-            strstr(name, "libSubstrate") || strstr(name, "QishuiAdBlock")) {
-            // 返回一个无害的系统库名，保持索引连续
+            strstr(name, "libSubstrate") || strstr(name, "QishuiAdBlock") ||
+            strstr(name, "SubstrateLoader")) {
             return "/usr/lib/libSystem.B.dylib";
         }
     }
     return name;
 }
 
-#pragma mark - 3. 拦截 system()/fork()/open() 等越狱探测 syscall
-
-static int (*orig_system)(const char *);
+// system()：拦截越狱探测命令
+static int (*QS_orig_system)(const char *) = NULL;
 static int QS_hooked_system(const char *cmd) {
     if (cmd && QSIsTarget()) {
-        // 常见探测命令一律返回"命令未找到"
         if (strstr(cmd, "apt") || strstr(cmd, "ssh") || strstr(cmd, "Cydia") ||
-            strstr(cmd, "/bin/sh") || strstr(cmd, "su ")) {
-            return 32512; // shell 返回 127 << 8
+            strstr(cmd, "/bin/sh") || strstr(cmd, "su ") || strstr(cmd, "dpkg")) {
+            return 32512; // 127 << 8，模拟 command not found
         }
     }
-    return orig_system ? orig_system(cmd) : system(cmd);
+    return QS_orig_system ? QS_orig_system(cmd) : -1;
 }
 
-// open() 拦截对外挂/越狱路径
-static int (*orig_open)(const char *, int, ...);
+// open()：拦截越狱路径访问
+static int (*QS_orig_open)(const char *, int, ...) = NULL;
 static int QS_hooked_open(const char *path, int flags, ...) {
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list ap; va_start(ap, flags); mode = (mode_t)va_arg(ap, int); va_end(ap);
+    }
     if (path && QSIsTarget()) {
         if (strstr(path, "MobileSubstrate") || strstr(path, ".jbroot") ||
             strstr(path, "/bin/bash") || strstr(path, "/etc/apt") ||
-            strstr(path, "Cydia") || strstr(path, "Sandbox")) {
+            strstr(path, "Cydia") || strstr(path, "libsubstrate")) {
             errno = ENOENT;
             return -1;
         }
     }
-    mode_t mode = 0;
-    if (flags & O_CREAT) {
-        va_list ap; va_start(ap, flags); mode = va_arg(ap, mode_t); va_end(ap);
-        return orig_open(path, flags, mode);
-    }
-    return orig_open(path, flags);
+    if (!QS_orig_open) { errno = ENOENT; return -1; }
+    return (flags & O_CREAT) ? QS_orig_open(path, flags, mode) : QS_orig_open(path, flags);
 }
 
-#pragma mark - 4. 反调试：ptrace 防护
-
-static int (*orig_ptrace)(int, pid_t, void *, void *);
+// ptrace()：反调试静默通过
+static int (*QS_orig_ptrace)(int, pid_t, void *, void *) = NULL;
 static int QS_hooked_ptrace(int request, pid_t pid, void *addr, void *data) {
-    if (request == 31 /* PT_DENY_ATTACH */ && QSIsTarget()) {
-        return 0; // 静默通过，不实际阻止自身调试
-    }
-    return orig_ptrace ? orig_ptrace(request, pid, addr, data) : 0;
+    if (request == 31 /* PT_DENY_ATTACH */ && QSIsTarget()) return 0;
+    return QS_orig_ptrace ? QS_orig_ptrace(request, pid, addr, data) : 0;
 }
 
-#pragma mark - 5. sysctl 反模拟器/反注入检测
-
-static int (*orig_sysctl)(int *, u_int, void *, size_t *, void *, size_t);
+// sysctl()：伪装非调试状态
+static int (*QS_orig_sysctl)(int *, u_int, void *, size_t *, void *, size_t) = NULL;
 static int QS_hooked_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen) {
-    int r = orig_sysctl ? orig_sysctl(name, namelen, oldp, oldlenp, newp, newlen) : -1;
+    int r = QS_orig_sysctl ? QS_orig_sysctl(name, namelen, oldp, oldlenp, newp, newlen) : -1;
+    if (r == 0 && oldp && name && namelen >= 2) {
+        // CTL_KERN/KERN_PROC 查询调试标志时清零 P_TRACED
+        if (name[0] == 1 && name[1] == 14 && oldlenp && *oldlenp >= sizeof(struct kinfo_proc)) {
+            struct kinfo_proc *kp = (struct kinfo_proc *)oldp;
+            kp->kp_proc.p_flag &= ~0x00000800; // P_TRACED
+        }
+    }
     return r;
 }
 
-#pragma mark - 6. 隐藏自身 Class（防止运行时扫描 tweak 类）
-
-static Class (*orig_objc_getClass)(const char *);
-static Class QS_hooked_objc_getClass(const char *name) {
-    if (name && QSIsTarget()) {
-        if (strstr(name, "QishuiAdBlock") || strstr(name, "QSAdBlock")) {
-            return Nil;
+// dlsym()：隐藏 tweak 符号查询
+static void *(*QS_orig_dlsym)(void *, const char *) = NULL;
+static void *QS_hooked_dlsym(void *handle, const char *symbol) {
+    if (symbol && QSIsTarget()) {
+        if (strstr(symbol, "MSHook") || strstr(symbol, "Substrate") ||
+            strstr(symbol, "QishuiAdBlock") || strstr(symbol, "rebind_symbols")) {
+            return NULL;
         }
     }
-    return orig_objc_getClass ? orig_objc_getClass(name) : objc_getClass(name);
+    return QS_orig_dlsym ? QS_orig_dlsym(handle, symbol) : NULL;
 }
 
+#pragma mark - 3. 初始化
+
 %ctor {
-    // fishhook 重绑定 C 函数与objc运行时
-    rebind_symbols((struct rebinding[]){
-        {"_dyld_get_image_name", (void *)QS_hooked_dyld_get_image_name, (void **)&QS_orig_dyld_get_image_name},
-        {"system", (void *)QS_hooked_system, (void **)&orig_system},
-        {"open", (void *)QS_hooked_open, (void **)&orig_open},
-        {"ptrace", (void *)QS_hooked_ptrace, (void **)&orig_ptrace},
-        {"sysctl", (void *)QS_hooked_sysctl, (void **)&orig_sysctl},
-        {"objc_getClass", (void *)QS_hooked_objc_getClass, (void **)&orig_objc_getClass},
-    }, 6);
+    @autoreleasepool {
+        if (!QSIsTarget()) return;
+
+        struct rebinding bindings[] = {
+            {"_dyld_get_image_name", (void *)QS_hooked_dyld_get_image_name, (void **)&QS_orig_dyld_get_image_name},
+            {"system",               (void *)QS_hooked_system,             (void **)&QS_orig_system},
+            {"open",                 (void *)QS_hooked_open,               (void **)&QS_orig_open},
+            {"ptrace",               (void *)QS_hooked_ptrace,             (void **)&QS_orig_ptrace},
+            {"sysctl",               (void *)QS_hooked_sysctl,             (void **)&QS_orig_sysctl},
+            {"dlsym",                (void *)QS_hooked_dlsym,              (void **)&QS_orig_dlsym},
+        };
+        rebind_symbols(bindings, sizeof(bindings) / sizeof(bindings[0]));
+    }
 }
