@@ -1,0 +1,9 @@
+Package: com.yg.qishuiadblock
+Name: QishuiAdBlock
+Version: 1.0.0
+Architecture: iphoneos-arm64
+Description: 汽水音乐去广告 + 反检测模块（独立复刻）
+Maintainer: YG
+Author: YG
+Section: Tweaks
+Depends: mobilesubstrate (>= 0.9.7100)
